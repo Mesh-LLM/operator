@@ -1,56 +1,31 @@
-# Example plugin for Mesh LLM
+# Operator
 
-A minimal external [Mesh](https://github.com/Mesh-LLM/mesh-llm) plugin: a
-Rust binary that connects to the Mesh host over the plugin control protocol,
-binds a loopback HTTP health server, and answers host health checks. Use it as
-the starting point for your own plugin.
+Operator is an external MeshLLM plugin for managing a mesh. The initial
+dashboard shows the local node state, the number of connected peers, and the
+models available across the mesh.
 
-The same guidance is published as a browsable site in [docs-site](docs-site/)
-(Nextra, the same docs framework Skippy uses): `npm run dev` from that
-directory serves it locally and `npm run build` produces the static output.
+## Build and install
 
-## Layout
-
-- `plugin.toml` — plugin manifest: name, version, description and the command
-  the host launches.
-- `src/lib.rs` — plugin entrypoint: argument parsing, the loopback HTTP
-  server, the `plugin!` manifest declaration (capabilities, inference
-  provider, health hook) and the host runtime loop.
-- `src/server.rs` — the plugin's HTTP surface with its unit tests.
-- `.github/workflows/ci.yml` — formatting, Clippy, tests and build on Linux
-  (x86-64 and ARM64), macOS and Windows (x86-64 and ARM64).
-- `.github/workflows/release.yml` — tagged release builds publishing
-  `tar.gz` archives for Linux (x86-64, ARM64) and macOS, and `zip` archives
-  for Windows (x86-64, ARM64).
-
-## Build and test
+Build and validate locally with `just build` and `just check`. Package the
+binary, runtime-generated manifest, and browser bundle for the Mesh installer:
 
 ```sh
-cargo build
-cargo test
-cargo clippy --all-targets -- -D warnings
-cargo fmt --all -- --check
+mkdir -p target/package/operator
+cp target/debug/mesh-operator target/package/operator/operator
+cp plugin.toml target/package/operator/
+cp -R bundle target/package/operator/
+target/debug/mesh-operator --print-package-manifest > target/package/operator/plugin-manifest.json
+tar -czf target/operator-local.tar.gz -C target/package operator
+mesh-llm plugins install --archive target/operator-local.tar.gz --name operator
 ```
 
-## Install into Mesh
-
-Build or download the binary, then reference it from your Mesh
-configuration:
-
-```toml
-[[plugin]]
-name = "example"
-command = "/absolute/path/to/mesh-example"
-```
-
-The plugin's only configuration in this template is the greeting the health
-endpoint returns, set with `--greeting` or `EXAMPLE_GREETING`.
+On Windows, copy the binary as `operator.exe` and create a ZIP archive. Start MeshLLM
+and open **Operator** in the console. You can promote it to a primary tab in
+Configuration → Plugins.
 
 ## Release
 
-Push a `v*` tag (or dispatch the Release workflow against an existing tag).
-The workflow builds and tests on Linux (x86-64 and ARM64), macOS and Windows
-(x86-64 and ARM64), packages `plugin.toml` and this README next to the
-binary, and publishes both a
-stable-named archive (`mesh-example-<target>.tar.gz` or `.zip`) and a
-versioned one (`mesh-example-<version>-<target>.…`) to the GitHub release.
+A `v*` tag builds archives for Linux x86-64 and ARM64, macOS ARM64, and
+Windows x86-64 and ARM64. All archives carry the plugin manifest and dashboard
+bundle. Build and release scaffolding comes from the
+[MeshLLM example plugin](https://github.com/Mesh-LLM/example-plugin).

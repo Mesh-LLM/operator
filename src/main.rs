@@ -1,11 +1,7 @@
-use std::process::ExitCode;
+use anyhow::Result;
+use clap::Parser;
 
-fn main() -> ExitCode {
-    match mesh_example::run() {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(error) => {
-            eprintln!("example: {error:#}");
-            ExitCode::FAILURE
-        }
-    }
+#[tokio::main]
+async fn main() -> Result<()> {
+    mesh_operator::run(mesh_operator::Args::parse()).await
 }

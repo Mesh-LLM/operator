@@ -1,22 +1,13 @@
 [package]
-name = "mesh-example"
+name = "mesh-operator"
 version = "0.1.0"
 edition = "2024"
 license = "Apache-2.0"
-description = "Example plugin for Mesh LLM: minimal template for external plugin authors"
-repository = "https://github.com/Mesh-LLM/example-plugin"
+description = "Operator console for MeshLLM"
+repository = "https://github.com/Mesh-LLM/operator"
 
 [dependencies]
 anyhow = "1"
-axum = { version = "0.8", features = ["json"] }
-clap = { version = "4", features = ["derive", "env"] }
-mesh-llm-plugin = { git = "https://github.com/Mesh-LLM/mesh-llm", rev = "71a28b5830d81bf83effcf1e08d37377540cf829" }
-reqwest = { version = "0.12", features = ["json"] }
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-tokio = { version = "1", features = ["full"] }
-tracing = "0.1"
-
-[dev-dependencies]
-tempfile = "3"
-tower = { version = "0.5", features = ["util"] }
+clap = { version = "4", features = ["derive"] }
+mesh-llm-plugin = { git = "https://github.com/Mesh-LLM/mesh-llm", rev = "ff384ddac4f1a999109e6027f161fa32a1b7e9c7" }
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }

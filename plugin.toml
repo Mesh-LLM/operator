@@ -1,4 +1,4 @@
-name = "example"
+name = "operator"
 version = "0.1.0"
-description = "Minimal example plugin for Mesh LLM"
-command = "mesh-example"
+description = "Operator console for MeshLLM"
+command = "operator"

@@ -1,95 +1,79 @@
-//! Example plugin for Mesh LLM.
-//!
-//! A minimal external plugin: it binds a loopback HTTP health server,
-//! declares its capabilities to the Mesh host, and answers host health
-//! checks. Replace the greeting, capabilities and routes with your own
-//! feature surface. See the repository README for the release workflow.
-
-mod server;
-
-use std::time::Duration;
+//! Operator's MeshLLM plugin registration and runtime.
 
 use anyhow::{Context, Result};
 use clap::Parser;
 use mesh_llm_plugin::{
-    PluginMetadata, PluginRuntime, PluginStartupPolicy, capability, plugin_server_info,
+    Plugin, PluginMetadata, PluginRuntime, SimplePlugin, package_manifest_json, plugin,
+    plugin_server_info, web_ui, web_ui_bundle, web_ui_page,
 };
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 #[derive(Debug, Parser)]
-struct Args {
-    /// Greeting the health endpoint answers with. Useful as a template for
-    /// plugin-specific configuration supplied by environment or arguments.
-    #[arg(
-        long,
-        env = "EXAMPLE_GREETING",
-        default_value = "hello from the example plugin"
-    )]
-    greeting: String,
+#[command(version, about)]
+pub struct Args {
+    /// Print the manifest consumed by the MeshLLM plugin installer.
+    #[arg(long)]
+    print_package_manifest: bool,
 }
 
-async fn run_async(args: Args) -> Result<()> {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-        .await
-        .context("bind example health listener")?;
-    let address = listener.local_addr()?;
-    let url = format!("http://{address}");
-    tokio::spawn(async move {
-        if let Err(error) = axum::serve(
-            listener,
-            server::router(server::ServerState {
-                greeting: args.greeting,
-            }),
-        )
-        .await
-        {
-            tracing::error!(%error, "example HTTP server stopped");
-        }
-    });
-    let health_url = format!("{url}/health");
-    let plugin = mesh_llm_plugin::plugin! {
+fn operator_plugin() -> SimplePlugin {
+    plugin! {
         metadata: PluginMetadata::new(
-            "example", VERSION,
+            "operator",
+            VERSION,
             plugin_server_info(
-                "mesh-example", VERSION, "Example plugin",
-                "Minimal example plugin: a loopback HTTP surface and health reporting.",
-                Some("Point [[plugin]].command at the mesh-example binary in your Mesh configuration."),
+                "mesh-operator",
+                VERSION,
+                "Operator",
+                "Operator console for MeshLLM",
+                None::<String>,
             ),
         ),
-        startup_policy: PluginStartupPolicy::Any,
-        provides: [
-            capability("endpoint:inference"),
+        web_ui: [web_ui()
+            .bundle(web_ui_bundle("main", "bundle"))
+            .page(
+                web_ui_page("dashboard", "Operator", "dashboard", "dashboard.js")
+                    .bundle_id("main")
+                    .primary_placement(),
+            ),
         ],
-        // The declared provider is a toy protocol for the template. Real
-        // plugins publish the protocol for their task (see the ONNX plugin's
-        // document_ocr_v1) and serve it from the HTTP surface above.
-        inference: [
-            mesh_llm_plugin::inference::provider("example", url.clone())
-                .protocol("example_v1")
-                .supports_streaming(false),
-        ],
-        health: move |_context| {
-            let health_url = health_url.clone();
-            Box::pin(async move {
-                let response = reqwest::Client::builder()
-                    .timeout(Duration::from_secs(2))
-                    .build()?
-                    .get(health_url)
-                    .send()
-                    .await?
-                    .error_for_status()?;
-                Ok(format!("example HTTP status {}", response.status()))
-            })
-        },
-    };
+    }
+}
+
+pub async fn run(args: Args) -> Result<()> {
+    let plugin = operator_plugin();
+    if args.print_package_manifest {
+        let manifest = plugin.manifest().context("Operator plugin manifest")?;
+        println!("{}", package_manifest_json(&manifest)?);
+        return Ok(());
+    }
+
     PluginRuntime::run(plugin).await
 }
 
-pub fn run() -> Result<()> {
-    let args = Args::parse();
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()?;
-    runtime.block_on(run_async(args))
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dashboard_manifest_points_to_shipped_entrypoint() {
+        let manifest = operator_plugin().manifest().unwrap();
+        let web_ui = manifest.web_ui.unwrap();
+        let [bundle] = web_ui.bundles.as_slice() else {
+            panic!("expected one UI bundle");
+        };
+        let [page] = web_ui.pages.as_slice() else {
+            panic!("expected one Operator page");
+        };
+
+        assert_eq!(page.bundle_id, bundle.id);
+        assert_eq!(page.route, "dashboard");
+        assert!(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join(&bundle.root_path)
+                .join(&page.entry_script)
+                .is_file()
+        );
+    }
 }

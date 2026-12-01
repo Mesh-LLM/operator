@@ -12,7 +12,7 @@ on:
         type: string
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build:
@@ -24,31 +24,31 @@ jobs:
         include:
           - name: linux-x86_64
             os: ubuntu-latest
-            binary: mesh-example
+            binary: mesh-operator
             target: x86_64-unknown-linux-gnu
             archive_ext: tar.gz
             package: tar
           - name: linux-aarch64
             os: ubuntu-24.04-arm
-            binary: mesh-example
+            binary: mesh-operator
             target: aarch64-unknown-linux-gnu
             archive_ext: tar.gz
             package: tar
           - name: macos-aarch64
             os: macos-15
-            binary: mesh-example
+            binary: mesh-operator
             target: aarch64-apple-darwin
             archive_ext: tar.gz
             package: tar
           - name: windows-x86_64
             os: windows-latest
-            binary: mesh-example.exe
+            binary: mesh-operator.exe
             target: x86_64-pc-windows-msvc
             archive_ext: zip
             package: zip
           - name: windows-aarch64
             os: windows-11-arm
-            binary: mesh-example.exe
+            binary: mesh-operator.exe
             target: aarch64-pc-windows-msvc
             archive_ext: zip
             package: zip
@@ -58,6 +58,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           ref: ${{ github.event_name == 'workflow_dispatch' && format('refs/tags/{0}', inputs.version) || github.ref }}
+          persist-credentials: false
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
@@ -74,46 +75,54 @@ jobs:
       - name: Package Unix archive
         if: matrix.package == 'tar'
         shell: bash
+        env:
+          RELEASE_TAG: ${{ inputs.version || github.ref_name }}
         run: |
           set -euo pipefail
-          version="${{ github.event.inputs.version || github.ref_name }}"
-          version="${version#v}"
-          stable_archive="mesh-example-${{ matrix.target }}.${{ matrix.archive_ext }}"
-          versioned_archive="mesh-example-${version}-${{ matrix.target }}.${{ matrix.archive_ext }}"
-          mkdir -p dist/mesh-example
-          cp "target/release/${{ matrix.binary }}" dist/mesh-example/mesh-example
-          cp plugin.toml dist/mesh-example/plugin.toml
-          cp README.md dist/mesh-example/README.md
-          tar -czf "$stable_archive" -C dist mesh-example
+          version="${RELEASE_TAG#v}"
+          stable_archive="operator-${{ matrix.target }}.${{ matrix.archive_ext }}"
+          versioned_archive="operator-${version}-${{ matrix.target }}.${{ matrix.archive_ext }}"
+          mkdir -p dist/operator
+          cp "target/release/${{ matrix.binary }}" dist/operator/operator
+          cp plugin.toml README.md dist/operator/
+          cp -R bundle dist/operator/bundle
+          dist/operator/operator --print-package-manifest > dist/operator/plugin-manifest.json
+          tar -czf "$stable_archive" -C dist operator
           cp "$stable_archive" "$versioned_archive"
 
       - name: Package Windows archive
         if: matrix.package == 'zip'
         shell: pwsh
+        env:
+          RELEASE_TAG: ${{ inputs.version || github.ref_name }}
         run: |
-          $version = "${{ github.event.inputs.version || github.ref_name }}".TrimStart("v")
-          $stableArchive = "mesh-example-${{ matrix.target }}.${{ matrix.archive_ext }}"
-          $versionedArchive = "mesh-example-$version-${{ matrix.target }}.${{ matrix.archive_ext }}"
-          New-Item -ItemType Directory -Force -Path dist/mesh-example | Out-Null
-          Copy-Item "target/release/${{ matrix.binary }}" "dist/mesh-example/mesh-example.exe"
-          Copy-Item plugin.toml "dist/mesh-example/plugin.toml"
-          Copy-Item README.md "dist/mesh-example/README.md"
-          Compress-Archive -Path "dist/mesh-example" -DestinationPath $stableArchive
+          $version = $env:RELEASE_TAG.TrimStart("v")
+          $stableArchive = "operator-${{ matrix.target }}.${{ matrix.archive_ext }}"
+          $versionedArchive = "operator-$version-${{ matrix.target }}.${{ matrix.archive_ext }}"
+          New-Item -ItemType Directory -Force -Path dist/operator | Out-Null
+          Copy-Item "target/release/${{ matrix.binary }}" "dist/operator/operator.exe"
+          Copy-Item plugin.toml, README.md "dist/operator"
+          Copy-Item -Recurse bundle "dist/operator/bundle"
+          & "dist/operator/operator.exe" --print-package-manifest > "dist/operator/plugin-manifest.json"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Compress-Archive -Path "dist/operator" -DestinationPath $stableArchive
           Copy-Item $stableArchive $versionedArchive
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: mesh-example-${{ matrix.target }}
+          name: operator-${{ matrix.target }}
           path: |
-            mesh-example-*.tar.gz
-            mesh-example-*.zip
+            operator-*.tar.gz
+            operator-*.zip
           if-no-files-found: error
 
   publish:
     name: Publish GitHub release
     needs: build
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - name: Download artifacts
         uses: actions/download-artifact@v4
