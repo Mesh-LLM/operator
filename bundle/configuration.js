@@ -2,7 +2,8 @@ export function registerMeshPluginUi() {
   return { pages: { configuration: mountConfiguration } }
 }
 
-function mountConfiguration({ element }) {
+function mountConfiguration({ element, host }) {
+  const { tokens } = host.appearance
   const title = document.createElement('h2')
   title.textContent = 'Node configuration'
   const credential = document.createElement('input')
@@ -12,15 +13,16 @@ function mountConfiguration({ element }) {
   const label = document.createElement('label')
   label.textContent = 'Local Mesh management token '
   label.append(credential)
-  const read = button('Load configuration')
-  const save = button('Save configuration')
+  const read = button('Load configuration', tokens)
+  const save = button('Save configuration', tokens)
+  Object.assign(credential.style, fieldStyle(tokens))
   save.disabled = true
   const editor = document.createElement('textarea')
   editor.setAttribute('aria-label', 'Mesh configuration JSON')
   editor.rows = 20
   editor.spellcheck = false
   editor.readOnly = true
-  Object.assign(editor.style, { width: '100%', fontFamily: 'monospace' })
+  Object.assign(editor.style, fieldStyle(tokens), { width: '100%', fontFamily: 'monospace' })
   const status = document.createElement('p')
   status.setAttribute('role', 'status')
   const request = new AbortController()
@@ -89,6 +91,7 @@ function mountConfiguration({ element }) {
       },
       body: body === undefined ? undefined : JSON.stringify(body),
       signal: request.signal,
+      redirect: 'error',
     })
     const result = await response.json()
     if (response.status === 409) {
@@ -120,10 +123,21 @@ function mountConfiguration({ element }) {
   }
 }
 
-function button(text) {
+function fieldStyle(tokens) {
+  return {
+    background: tokens.panelStrong,
+    border: `1px solid ${tokens.border}`,
+    borderRadius: tokens.radius,
+    color: tokens.foreground,
+    padding: '0.5rem 0.75rem',
+  }
+}
+
+function button(text, tokens) {
   const control = document.createElement('button')
   control.type = 'button'
   control.textContent = text
+  Object.assign(control.style, fieldStyle(tokens), { cursor: 'pointer' })
   return control
 }
 

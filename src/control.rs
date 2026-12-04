@@ -88,6 +88,9 @@ pub(crate) enum Command {
     KvCache {
         #[command(flatten)]
         target: Target,
+        /// Confirm cache eviction for clear or prune.
+        #[arg(long, global = true)]
+        yes: bool,
         #[command(subcommand)]
         action: CacheAction,
     },
@@ -203,7 +206,17 @@ impl Command {
             Self::Model { target, action } => {
                 target.call(Request::ModelIntent { intent: action }).await?
             }
-            Self::KvCache { target, action } => target.call(Request::KvCache { action }).await?,
+            Self::KvCache {
+                target,
+                action,
+                yes,
+            } => {
+                ensure!(
+                    yes || matches!(action, CacheAction::Status),
+                    "cache eviction requires --yes"
+                );
+                target.call(Request::KvCache { action }).await?
+            }
         };
         println!("{}", serde_json::to_string_pretty(&reply.body)?);
         ensure!(

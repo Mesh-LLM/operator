@@ -2,7 +2,8 @@
 
 Operator is an external MeshLLM plugin for managing a mesh. The initial
 dashboard shows the local node state, the number of connected peers, and the
-models available across the mesh.
+models available across the mesh. Operator also provides a revision-aware JSON
+configuration editor and a remote administration CLI.
 
 ## Build and install
 
@@ -73,6 +74,7 @@ mesh-operator get-config --endpoint "$OPERATOR_ENDPOINT" \
 
 Pass `--follow` to report changed revisions. Use `apply-config` with
 `--expected-revision` and a JSON document containing a `config` object.
-Use `scan-inventory`, `model`, and `kv-cache` for runtime operations. Run
+Use `scan-inventory`, `model`, and `kv-cache` for runtime operations. Clear and
+prune require `--yes`. Run
 `mesh-operator <command> --help` for arguments. Previous Mesh owner-control
 endpoint tokens must be replaced with Operator tokens.
