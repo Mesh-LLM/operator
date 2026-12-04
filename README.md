@@ -5,6 +5,10 @@ dashboard shows the local node state, the number of connected peers, and the
 models available across the mesh. Operator also provides a revision-aware JSON
 configuration editor and a remote administration CLI.
 
+The [documentation site](docs-site/) follows the MeshLLM example plugin's
+Nextra and Pagefind setup. Run `npm ci && npm run build` from `docs-site` to
+produce the static site and search index.
+
 ## Build and install
 
 Build and validate locally with `just build` and `just check`. Package the
@@ -33,8 +37,8 @@ bundle. Build and release scaffolding comes from the
 
 ## Remote administration
 
-Operator uses its own QUIC endpoint and the `mesh-operator/1` protocol. The
-listener and the caller must present endpoint certificates from the same Mesh
+Operator exchanges the original [owner-control Protobuf messages](proto/owner_control.proto)
+over its own QUIC endpoint using `mesh-operator/1`. The listener and the caller must present endpoint certificates from the same Mesh
 owner. The target token pins the Operator endpoint key. Generate an identity
 for each side and keep each key file private.
 
