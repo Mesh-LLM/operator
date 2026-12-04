@@ -27,9 +27,23 @@ impl LocalMesh {
     }
 
     pub(super) async fn run(&self, request: Request) -> Result<Reply> {
+        self.call(request).await
+    }
+
+    pub(super) async fn snapshot(&self) -> Result<serde_json::Value> {
+        let reply = self.call(Request::GetConfig).await?;
+        ensure!(
+            reply.status == 200,
+            "could not read local configuration snapshot"
+        );
+        Ok(reply.body)
+    }
+
+    async fn call(&self, request: Request) -> Result<Reply> {
         let token = Zeroizing::new(tokio::fs::read_to_string(&self.credential).await?);
         let request = match request {
             Request::GetConfig => self.client.get(format!("{}/config", self.url)),
+            Request::Watch { .. } => anyhow::bail!("watch must be dispatched by Operator"),
             Request::ScanInventory => self.client.post(format!("{}/inventory/scan", self.url)),
             Request::ModelIntent { intent } => self
                 .client

@@ -20,7 +20,7 @@ async fn same_owner_carries_configuration_over_operator_quic() -> Result<()> {
     let listener = tokio::spawn(listener::serve(
         server.clone(),
         owner.clone(),
-        trust.clone(),
+        listener::Trust::Fixed(trust.clone()),
         host,
     ));
 
@@ -64,7 +64,7 @@ async fn same_owner_carries_configuration_over_operator_quic() -> Result<()> {
             authorized,
             "Operator must authenticate with the local Mesh credential"
         );
-        let body = r#"{"revision":3,"config":{"version":1}}"#;
+        let body = r#"{"revision":3,"config_hash":"0000000000000000000000000000000000000000000000000000000000000000","config":{"version":1}}"#;
         let response = format!(
             "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
             body.len()
@@ -80,6 +80,29 @@ async fn same_owner_carries_configuration_over_operator_quic() -> Result<()> {
     mesh.await??;
     let reply = reply?;
     assert_eq!(reply.status, 200);
-    assert_eq!(reply.body, json!({"revision":3, "config":{"version":1}}));
+    assert_eq!(reply.body["revision"], 3);
+    assert_eq!(reply.body["config"], json!({"version":1}));
+    Ok(())
+}
+
+#[test]
+fn same_owner_certificate_is_checked_against_endpoint_expiry_and_revocation() -> Result<()> {
+    let owner = OwnerKeypair::generate();
+    let endpoint = new_key()?.public();
+    let certificate = certificate(&owner, endpoint)?;
+    let other_endpoint = new_key()?.public();
+    let mut trust = TrustStore::default();
+    assert!(verify_peer(&certificate, endpoint, &owner, &trust).is_ok());
+    assert!(verify_peer(&certificate, other_endpoint, &owner, &trust).is_err());
+    let expired = sign_node_ownership(
+        &owner,
+        endpoint.as_bytes(),
+        now_ms()?.saturating_sub(60_000),
+        None,
+        None,
+    )?;
+    assert!(verify_peer(&expired, endpoint, &owner, &trust).is_err());
+    trust.revoke_node_id(hex::encode(endpoint.as_bytes()), None);
+    assert!(verify_peer(&certificate, endpoint, &owner, &trust).is_err());
     Ok(())
 }

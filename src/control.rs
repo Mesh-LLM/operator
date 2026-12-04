@@ -1,5 +1,6 @@
 //! Operator's versioned remote management protocol.
 
+mod lifecycle_cache;
 mod listener;
 mod mesh;
 mod wire;
@@ -22,6 +23,9 @@ use wire::{Reply, Request};
 const ALPN: &[u8] = b"mesh-operator/1";
 const CONNECTION_TIMEOUT: Duration = Duration::from_secs(5);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(45);
+const REQUEST_READ_TIMEOUT: Duration = Duration::from_secs(5);
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(2);
+const RESPONSE_WRITE_TIMEOUT: Duration = Duration::from_secs(2);
 const CERTIFICATE_LIFETIME_MS: u64 = 300_000;
 
 #[derive(Debug, Args)]
@@ -229,22 +233,42 @@ impl Command {
 }
 
 async fn follow_config(target: Target) -> Result<()> {
-    let mut revision = None;
+    let (endpoint, address, owner, trust) = target.open().await?;
+    let result = watch_remote(&endpoint, address, &owner, &trust).await;
+    endpoint.close().await;
+    result
+}
+
+async fn watch_remote(
+    endpoint: &Endpoint,
+    address: EndpointAddr,
+    owner: &OwnerKeypair,
+    trust: &TrustStore,
+) -> Result<()> {
+    let (_connection, mut send, mut recv) =
+        open_authenticated_stream(endpoint, address.clone(), owner, trust).await?;
+    let id = request_id()?;
+    let frame = Request::Watch {
+        include_snapshot: true,
+    }
+    .encode(id, endpoint.id(), address.id)?;
+    tokio::time::timeout(
+        REQUEST_READ_TIMEOUT,
+        wire::write(&mut send, &frame, wire::MAX_MESSAGE),
+    )
+    .await
+    .context("owner-control watch request timed out")??;
+    let first = tokio::time::timeout(REQUEST_TIMEOUT, wire::read(&mut recv, wire::MAX_MESSAGE))
+        .await
+        .context("owner-control watch acceptance timed out")??;
+    if let Some(snapshot) = wire::decode_watch(first, id, address.id)? {
+        println!("{}", serde_json::to_string(&snapshot)?);
+    }
     loop {
-        let reply = target.clone().call(Request::GetConfig).await?;
-        ensure!(
-            reply.status == 200,
-            "configuration read failed: {}",
-            reply.body
-        );
-        let current = reply.body["revision"]
-            .as_u64()
-            .context("configuration revision missing")?;
-        if revision != Some(current) {
-            println!("{}", serde_json::to_string(&reply.body)?);
-            revision = Some(current);
+        let frame = wire::read(&mut recv, wire::MAX_MESSAGE).await?;
+        if let Some(snapshot) = wire::decode_watch(frame, id, address.id)? {
+            println!("{}", serde_json::to_string(&snapshot)?);
         }
-        tokio::time::sleep(Duration::from_secs(2)).await;
     }
 }
 
@@ -257,7 +281,8 @@ pub(crate) async fn with_listener(
     };
     let identity = read_identity(&args.admin_identity.context("missing --admin-identity")?)?;
     let owner = load_owner(&args.owner_key.context("missing --owner-key")?)?;
-    let trust = read_trust(args.trust_store)?;
+    let trust = trust_store_path(args.trust_store)?;
+    load_trust_store(&trust)?;
     let host = mesh::LocalMesh::new(
         args.mesh_port,
         args.host_token_file.context("missing --host-token-file")?,
@@ -265,7 +290,7 @@ pub(crate) async fn with_listener(
     let endpoint = bind_endpoint(identity, address, true).await?;
     let result = tokio::select! {
         result = plugin => result,
-        result = listener::serve(endpoint.clone(), owner, trust, host) => result,
+        result = listener::serve(endpoint.clone(), owner, listener::Trust::File(trust), host) => result,
     };
     endpoint.close().await;
     result
@@ -288,7 +313,7 @@ async fn bind_endpoint(identity: SecretKey, address: SocketAddr, listen: bool) -
 }
 
 impl Target {
-    async fn call(self, request: Request) -> Result<Reply> {
+    async fn open(self) -> Result<(Endpoint, EndpointAddr, OwnerKeypair, TrustStore)> {
         let address = parse_target(&self.endpoint)?;
         let identity = read_identity(&self.identity)?;
         let owner = load_owner(&self.owner_key)?;
@@ -299,10 +324,48 @@ impl Target {
             SocketAddr::from(([0_u16; 8], 0))
         };
         let endpoint = bind_endpoint(identity, bind, false).await?;
+        Ok((endpoint, address, owner, trust))
+    }
+
+    async fn call(self, request: Request) -> Result<Reply> {
+        let (endpoint, address, owner, trust) = self.open().await?;
         let result = call_remote(&endpoint, address, &owner, &trust, &request).await;
         endpoint.close().await;
         result
     }
+}
+
+async fn open_authenticated_stream(
+    endpoint: &Endpoint,
+    address: EndpointAddr,
+    owner: &OwnerKeypair,
+    trust: &TrustStore,
+) -> Result<(
+    Connection,
+    iroh::endpoint::SendStream,
+    iroh::endpoint::RecvStream,
+)> {
+    let server_id = address.id;
+    let connection = tokio::time::timeout(CONNECTION_TIMEOUT, endpoint.connect(address, ALPN))
+        .await
+        .context("Operator connection timed out")??;
+    ensure!(
+        connection.remote_id() == server_id,
+        "Operator endpoint key does not match the token"
+    );
+    tokio::time::timeout(HANDSHAKE_TIMEOUT, async {
+        let (mut send, mut recv) = connection.open_bi().await?;
+        wire::write(
+            &mut send,
+            &wire::encode_certificate(certificate(owner, endpoint.id())?)?,
+            wire::MAX_CERTIFICATE,
+        )
+        .await?;
+        authenticate(&connection, &mut recv, owner, trust).await?;
+        Ok((connection, send, recv))
+    })
+    .await
+    .context("Operator authentication timed out")?
 }
 
 async fn call_remote(
@@ -312,27 +375,30 @@ async fn call_remote(
     trust: &TrustStore,
     request: &Request,
 ) -> Result<Reply> {
-    let (_connection, mut send, mut recv) = tokio::time::timeout(CONNECTION_TIMEOUT, async {
-        let connection = endpoint.connect(address, ALPN).await?;
-        let (mut send, mut recv) = connection.open_bi().await?;
-        wire::write(
-            &mut send,
-            &certificate(owner, endpoint.id())?,
-            wire::MAX_CERTIFICATE,
-        )
-        .await?;
-        authenticate(&connection, &mut recv, owner, trust).await?;
-        Ok::<_, anyhow::Error>((connection, send, recv))
-    })
-    .await
-    .context("Operator connection or authentication timed out")??;
+    let remote = address.id;
+    let (_connection, mut send, mut recv) =
+        open_authenticated_stream(endpoint, address, owner, trust).await?;
+    let id = request_id()?;
     tokio::time::timeout(REQUEST_TIMEOUT, async {
-        wire::write(&mut send, request, wire::MAX_MESSAGE).await?;
+        let frame = request.encode(id, endpoint.id(), remote)?;
+        wire::write(&mut send, &frame, wire::MAX_MESSAGE).await?;
         send.finish()?;
-        wire::read(&mut recv, wire::MAX_MESSAGE).await
+        wire::decode_reply(
+            wire::read(&mut recv, wire::MAX_MESSAGE).await?,
+            id,
+            remote,
+            request,
+        )
     })
     .await
     .context("Operator request timed out")?
+}
+
+fn request_id() -> Result<u64> {
+    let mut bytes = [0; 8];
+    getrandom::fill(&mut bytes)
+        .map_err(|_| anyhow::anyhow!("generate owner-control request ID"))?;
+    Ok(u64::from_ne_bytes(bytes).max(1))
 }
 
 fn parse_target(token: &str) -> Result<EndpointAddr> {
@@ -372,11 +438,14 @@ fn load_owner(path: &std::path::Path) -> Result<OwnerKeypair> {
     })
 }
 
-fn read_trust(path: Option<PathBuf>) -> Result<TrustStore> {
-    let path = path
+fn trust_store_path(path: Option<PathBuf>) -> Result<PathBuf> {
+    Ok(path
         .map(Ok)
-        .unwrap_or_else(mesh_llm_identity::default_trust_store_path)?;
-    Ok(load_trust_store(&path)?)
+        .unwrap_or_else(mesh_llm_identity::default_trust_store_path)?)
+}
+
+fn read_trust(path: Option<PathBuf>) -> Result<TrustStore> {
+    Ok(load_trust_store(&trust_store_path(path)?)?)
 }
 
 fn now_ms() -> Result<u64> {
@@ -401,11 +470,25 @@ async fn authenticate(
     recv: &mut iroh::endpoint::RecvStream,
     owner: &OwnerKeypair,
     trust: &TrustStore,
+) -> Result<SignedNodeOwnership> {
+    let certificate = wire::decode_certificate(wire::read(recv, wire::MAX_CERTIFICATE).await?)?;
+    verify_peer(&certificate, connection.remote_id(), owner, trust)?;
+    Ok(certificate)
+}
+
+fn verify_peer(
+    certificate: &SignedNodeOwnership,
+    endpoint: iroh::EndpointId,
+    owner: &OwnerKeypair,
+    trust: &TrustStore,
 ) -> Result<()> {
-    let certificate = wire::read(recv, wire::MAX_CERTIFICATE).await?;
+    ensure!(
+        trust.policy != TrustPolicy::Allowlist,
+        "owner control requires same-owner trust"
+    );
     let verdict = verify_node_ownership(
-        Some(&certificate),
-        connection.remote_id().as_bytes(),
+        Some(certificate),
+        endpoint.as_bytes(),
         trust,
         TrustPolicy::RequireOwned,
         now_ms()?,
